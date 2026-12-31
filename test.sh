@@ -5,9 +5,10 @@ export LC_ALL=C
 die() { echo "$*" >&2; exit 2; }
 ask() { read -r -p "$1" "$2" || die "Input closed."; }
 
-for dep in iperf3 timeout awk; do
-    command -v "$dep" >/dev/null || die "Missing $dep. Debian/Ubuntu: sudo apt install iperf3 coreutils mawk"
+for dep in iperf3 timeout python3; do
+    command -v "$dep" >/dev/null || die "Missing $dep. Debian/Ubuntu: sudo apt install iperf3 coreutils python3"
 done
+echo "=== VPS LINK CHECK  /  TCP + UDP ==="
 ask "Server 1 (listen) or 2 (run tests)? " role
 [[ $role == 1 || $role == 2 ]] || die "Choose 1 or 2."
 ask "TCP and UDP port [5201]: " port
@@ -29,36 +30,109 @@ ask "UDP target in Mbit/s [10]: " rate
 rate=${rate:-10}
 [[ $rate =~ ^[1-9][0-9]{0,4}$ ]] && ((rate <= 10000)) || die "Use 1-10000 Mbit/s."
 
-failed=0
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
-measure() {
-    local protocol=$1 direction=$2 result status
-    shift 2
-    printf '\n%s | server %s\n' "$protocol" "$direction"
-    result=$(timeout -k 3 "$((duration+15))" iperf3 -c "$host" -p "$port" \
-        -t "$duration" -i 0 --connect-timeout 5000 "$@" 2>&1)
-    status=$?
-    if ((status != 0)); then
-        echo "$result"
-        case $status in
-            124|137) echo "TIMEOUT. No valid measurement." ;;
-            *) echo "FAILED (exit $status). Check listener, address and firewall." ;;
-        esac
-        failed=$((failed+1))
-        return
-    fi
-    echo "$result"
-    if ! awk '/receiver[[:space:]]*$/ && $5+0 > 0 {ok=1} END {exit !ok}' <<< "$result"; then
-        echo "FAILED. No usable receiver data. Loss cannot be determined."
-        failed=$((failed+1))
-    fi
-}
+exec python3 - "$host" "$port" "$duration" "$rate" <<'PY'
+import json
+import math
+import os
+import subprocess
+import sys
 
-echo "TCP is uncapped. UDP target: $rate Mbit/s. Read receiver rows for delivered rates."
-measure TCP "2 -> 1"
-measure TCP "1 -> 2" -R
-measure UDP "2 -> 1" -u -b "${rate}M"
-measure UDP "1 -> 2" -u -b "${rate}M" -R
-echo "$((4-failed))/4 measurements completed. Stop server 1 with Ctrl+C."
-((failed == 0))
+host, port, duration, target = sys.argv[1:]
+color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+levels = ["PASS", "WARN", "FAIL", "UNKNOWN"]
+
+
+def paint(text, code):
+    return f"\033[1;{code}m{text}\033[0m" if color else text
+
+
+def number(row, field):
+    value = row[field]
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError(field)
+    return value
+
+
+def measure(proto, reverse):
+    cmd = ["iperf3", "-J", "-c", host, "-p", port, "-t", duration,
+           "--connect-timeout", "5000"]
+    if reverse:
+        cmd.append("-R")
+    if proto == "UDP":
+        cmd.extend(["-u", "-b", target + "M", "-l", "1200"])
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=int(duration) + 15)
+    except subprocess.TimeoutExpired:
+        return 3, "-", "-", "-", "Timeout. Check listener and firewall."
+    try:
+        data = json.loads(proc.stdout or b"{}")
+        if proc.returncode or data.get("error"):
+            msg = data.get("error") or proc.stderr.decode(errors="replace") or "iperf3 failed"
+            return 3, "-", "-", "-", "".join(c for c in str(msg) if c.isprintable())[:140]
+        end = data["end"]
+        sent, received = end["sum_sent"], end["sum_received"]
+        tx = number(sent, "bits_per_second") / 1e6
+        rx = number(received, "bits_per_second") / 1e6
+        outgoing = number(sent, "bytes")
+        incoming = number(received, "bytes")
+        if not tx or not outgoing:
+            return 3, "-", "-", "-", "No valid sender measurement."
+        if not rx or not incoming:
+            return 2, f"{tx:.2f}", f"{rx:.2f}", "0%" if not incoming else "-", "No usable delivery at receiver."
+        delivery = incoming / outgoing
+        problems = []
+        if abs(rx / tx - 1) > .05 or abs(delivery - 1) > .05:
+            problems.append("TX/RX mismatch >5%")
+        if min(number(row, "seconds") for row in (sent, received)) < .9 * int(duration):
+            problems.append("short measurement")
+        if proto == "UDP":
+            lost = number(received, "lost_packets")
+            packets = number(received, "packets")
+            jitter = number(received, "jitter_ms")
+            if not packets or lost > packets:
+                raise ValueError("packet counts")
+            detail = f"Loss {lost}/{packets} ({100*lost/packets:.2f}%) | jitter {jitter:.3f} ms"
+            if lost or incoming != outgoing:
+                problems.append("check UDP delivery")
+            if rx < .95 * int(target):
+                problems.append("below target")
+        else:
+            detail = "Retr " + str(sent.get("retransmits", "n/a"))
+        return (int(bool(problems)), f"{tx:.2f}", f"{rx:.2f}", f"{delivery:.2%}",
+                " | ".join([detail] + problems))
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return 3, "-", "-", "-", "Incomplete endpoint data. Use recent iperf3 on both hosts."
+
+
+print(f"\n  TCP uncapped  /  UDP {target} Mbps  /  {duration}s per direction")
+rows = []
+for proto in ("TCP", "UDP"):
+    for reverse, path in enumerate(("2 -> 1", "1 -> 2")):
+        print(f"  [{len(rows)+1}/4]  {proto}  {path}", flush=True)
+        rows.append((proto, path, *measure(proto, reverse)))
+
+line = "-" * 66
+print(paint("\n  DELIVERY REPORT   /   Mbps", 36))
+print(line)
+print("  TYPE   PATH         SENT     RECEIVED     RX/TX BYTES    RESULT")
+print(line)
+for proto, path, level, tx, rx, ratio, note in rows:
+    badge = paint(levels[level], [32, 33, 31, 33][level])
+    print(f"  {proto}    {path}  {tx:>10}   {rx:>10}    {ratio:>10}     {badge}")
+    print("         " + note)
+print(line)
+states = [row[2] for row in rows]
+if 2 in states:
+    verdict = "FAIL  |  Data failed to arrive on at least one path."
+elif 3 in states:
+    verdict = "UNKNOWN  |  Could not verify all four paths."
+elif 1 in states:
+    verdict = "WARN  |  Both directions work, but delivery needs review."
+else:
+    verdict = "PASS  |  Both protocols delivered in both directions within limits."
+print(paint(verdict, [32, 33, 31, 33][levels.index(verdict.split()[0])]))
+print("Use RECEIVED for speed. UDP is tested at the selected load.")
+print("Stop server 1 with Ctrl+C.")
+sys.exit(1 if max(states) >= 2 else 3 if any(states) else 0)
+PY
