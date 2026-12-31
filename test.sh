@@ -5,8 +5,22 @@ export LC_ALL=C
 die() { echo "$*" >&2; exit 2; }
 ask() { read -r -p "$1" "$2" || die "Input closed."; }
 
-for dep in iperf3 timeout python3; do
-    command -v "$dep" >/dev/null || die "Missing $dep. Debian/Ubuntu: sudo apt install iperf3 coreutils python3"
+if ! command -v iperf3 >/dev/null; then
+    command -v apt-get >/dev/null || die "Install iperf3 with your package manager and retry."
+    elevate=()
+    if (( EUID != 0 )); then
+        command -v sudo >/dev/null || die "Ask an administrator to install iperf3 (sudo unavailable)."
+        elevate=(sudo)
+    fi
+    echo "iperf3 missing. Updating package lists and installing iperf3..."
+    "${elevate[@]}" apt-get update || die "Package update failed. Check APT sources and permissions."
+    "${elevate[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y iperf3 ||
+        die "iperf3 installation failed. See APT output above."
+    command -v iperf3 >/dev/null || die "iperf3 is still missing from PATH."
+fi
+
+for dep in timeout python3; do
+    command -v "$dep" >/dev/null || die "Missing $dep. Debian/Ubuntu: sudo apt install coreutils python3"
 done
 echo "=== VPS LINK CHECK  /  TCP + UDP ==="
 ask "Server 1 (listen) or 2 (run tests)? " role
