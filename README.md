@@ -8,7 +8,7 @@ On Debian or Ubuntu, install any missing dependencies. Decline daemon startup if
 
 ```bash
 sudo apt update
-sudo apt install bash curl coreutils mawk iperf3
+sudo apt install bash curl coreutils python3 iperf3
 ```
 
 Download and run as an ordinary user in a fresh directory.
@@ -23,6 +23,12 @@ curl -fsSL https://raw.githubusercontent.com/voono/vps-iperf-test/main/test.sh -
 
 ## Reading results
 
-Use the receiver bitrate for delivered throughput. TCP sender Retr counts retransmissions when available. UDP receiver rows show jitter in milliseconds and lost/total datagrams with a percentage. UDP tests measure delivery at your chosen rate. Increase it gradually if needed.
+Server 2 prints a color report (set NO_COLOR to disable). Read **RECEIVED** for each direction in Mbit/s. SENT and RECEIVED come from the two endpoint summaries in iperf3 JSON, including reverse mode. RX/TX BYTES compares total payloads independently of timing. A small gap can reflect buffering or timing. TCP Retr counts retransmissions when available. UDP loss and jitter come from the receiver.
 
-Connection errors, timeouts and missing receiver data are failed measurements. They cannot establish a loss percentage. Check the port, firewall and listener before retrying. Server 2 exits 0 for four completed measurements (even with packet loss), 1 for incomplete tests or 2 for invalid input or missing tools.
+- **PASS** requires four complete positive measurements, rates and byte totals within 5%, both measurement windows at least 90% of the requested duration, UDP delivery at least 95% of target, matching UDP byte totals and no reported UDP loss.
+- **WARN** means delivery was observed but a check missed those thresholds. Retry with a longer duration or lower UDP rate.
+- **FAIL** flags a zero receiver measurement despite positive transmission. **UNKNOWN** covers connection errors, timeouts and missing evidence. Neither implies a measured loss percentage. Check both firewalls and use recent iperf3 on both hosts (tested with 3.18).
+
+These checks describe this run only. TCP retransmissions and jitter are informational. UDP uses 1200-byte payloads at the chosen load. Increase the target gradually to estimate the highest rate with acceptable loss. Reverse mode tests data flow on a client-initiated session, not a new inbound connection to server 2.
+
+Server 2 exits 0 for PASS, 3 for WARN, 1 for FAIL or UNKNOWN and 2 for input or dependency errors.
