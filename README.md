@@ -4,12 +4,7 @@ Run the same Bash script on two Linux hosts you control. TCP can saturate your l
 
 ## On both hosts
 
-On Debian or Ubuntu, install any missing dependencies. Decline daemon startup if prompted.
-
-```bash
-sudo apt update
-sudo apt install bash curl coreutils python3 iperf3
-```
+On Debian and Ubuntu the script automatically runs `apt-get update` and installs iperf3 only if it is missing. It uses sudo when needed and may ask for your password. Bash, curl, coreutils and Python 3 should already be installed.
 
 Download and run as an ordinary user in a fresh directory.
 
