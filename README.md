@@ -16,6 +16,10 @@ curl -fsSL https://raw.githubusercontent.com/voono/vps-iperf-test/main/test.sh -
 2. **Server 2** — Choose 2, use the same port and enter server 1’s address. Press Enter for 10 seconds per test and a 10 Mbit/s UDP target. TCP and UDP each run first from 2 to 1, then from 1 to 2 using reverse mode. Both protocols require TCP control connectivity.
 3. **Server 1** — Press Ctrl+C after the four tests and remove temporary firewall rules. The listener expires after 10 minutes. The script changes no services or firewall settings.
 
+## UDP compatibility
+
+Check `iperf3 --version` on both hosts. Older clients such as 3.9 can report only one UDP aggregate in JSON, even in reverse mode. The script reports **UNKNOWN** when separate endpoint totals are unavailable, even on a working connection. Use a newer supported release on both hosts (verified with 3.18). Automatic installation does not upgrade existing installations.
+
 ## Reading results
 
 Server 2 prints a color report (set NO_COLOR to disable). Read **RECEIVED** for each direction in Mbit/s. SENT and RECEIVED come from the two endpoint summaries in iperf3 JSON, including reverse mode. RX/TX BYTES compares total payloads independently of timing. A small gap can reflect buffering or timing. TCP Retr counts retransmissions when available. UDP loss and jitter come from the receiver.
