@@ -85,6 +85,10 @@ def measure(proto, reverse):
             msg = data.get("error") or proc.stderr.decode(errors="replace") or "iperf3 failed"
             return 3, "-", "-", "-", "".join(c for c in str(msg) if c.isprintable())[:140]
         end = data["end"]
+        if proto == "UDP" and "sum" in end and not all(k in end for k in ("sum_sent", "sum_received")):
+            return 3, "-", "-", "-", (
+                "No separate UDP totals (legacy format, e.g. 3.9). "
+                "Check iperf3 --version on both hosts and use a newer supported release.")
         sent, received = end["sum_sent"], end["sum_received"]
         tx = number(sent, "bits_per_second") / 1e6
         rx = number(received, "bits_per_second") / 1e6
